@@ -165,6 +165,7 @@ impl LicenseClient {
         finish(
             self.agent
                 .get(&url)
+                .set("Accept", "application/json")
                 .query("license_key", &self.license_key)
                 .query("instance", &self.instance)
                 .query("version", current_version)
@@ -173,7 +174,12 @@ impl LicenseClient {
     }
 
     fn post(&self, path: &str, form: &[(&str, &str)]) -> LicenseResult {
-        finish(self.agent.post(&self.endpoint(path)).send_form(form))
+        finish(
+            self.agent
+                .post(&self.endpoint(path))
+                .set("Accept", "application/json")
+                .send_form(form),
+        )
     }
 
     fn endpoint(&self, path: &str) -> String {
@@ -300,5 +306,44 @@ mod tests {
         assert!(!r.ok);
         assert_eq!(r.status, 0);
         assert_eq!(r.body["error"], "network_error");
+    }
+
+    #[test]
+    fn sends_accept_json_on_post_and_get() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let handle = thread::spawn(move || {
+            let mut captured = Vec::new();
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                captured.push(String::from_utf8_lossy(&buf[..n]).to_lowercase());
+                let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 16\r\nConnection: close\r\n\r\n{\"success\":true}";
+                stream.write_all(resp.as_bytes()).unwrap();
+            }
+            captured
+        });
+
+        let c = LicenseClient::new(Config {
+            api_base: format!("http://{addr}"),
+            product_id: "prod-1".into(),
+            license_key: "KEY-123".into(),
+            instance: Some("host-1".into()),
+            timeout: Duration::from_secs(5),
+        })
+        .unwrap();
+
+        assert!(c.activate(&[]).ok);
+        assert!(c.check_for_update("1.0.0").ok);
+
+        let requests = handle.join().unwrap();
+        assert!(requests[0].contains("accept: application/json"));
+        assert!(requests[1].contains("accept: application/json"));
     }
 }
